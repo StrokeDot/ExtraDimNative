@@ -102,6 +102,11 @@ jobs:
             git -C "$OUT" checkout --orphan updates
             git -C "$OUT" rm -rf . >/dev/null || true
           fi
+          # The installed updater may already have cached the checksum for this URL.
+          if [[ -e "$OUT/apks/$APKN" ]]; then
+            echo "::notice::$APKN is already published. Keeping the existing APK and metadata."
+            exit 0
+          fi
           mkdir -p "$OUT/apks"
           cp "$APK" "$OUT/apks/$APKN"
           python3 - "$OUT/latest.json" <<'PY'

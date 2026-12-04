@@ -146,10 +146,9 @@ public final class UpdateActivity extends Activity {
         installButton.setOnClickListener(v->verifyAndInstall());
 
         android.content.SharedPreferences pref=getSharedPreferences(PREFS,MODE_PRIVATE);
-        downloadId=pref.getLong("download_id",-1L);
-        fileName=pref.getString("download_name",null);
-        expectedSha=pref.getString("download_sha",null);
         latestCode=pref.getInt("download_code",0);
+        if(latestCode>BuildConfig.VERSION_CODE)
+            downloadId=pref.getLong("download_id",-1L);
         autoInstallAfterDownload=false;
         if(downloadId>=0)checkDownload();
         check();
@@ -253,14 +252,11 @@ public final class UpdateActivity extends Activity {
                         fileName="LumaShade-v"+version+".apk";
                         expectedSha=hash;
                         report("Update available · v"+version);
-                        int savedCode=getSharedPreferences(PREFS,MODE_PRIVATE)
-                                .getInt("download_code",0);
-                        if(savedCode==code && installButton.getVisibility()==View.VISIBLE) {
-                            downloadButton.setVisibility(View.GONE);
-                        } else if(savedCode==code && downloadId>=0) {
-                            downloadButton.setVisibility(View.GONE);
+                        android.content.SharedPreferences saved=getSharedPreferences(PREFS,MODE_PRIVATE);
+                        if(downloadId>=0 && matchesSavedDownload(saved,code,hash)) {
                             MAIN.postDelayed(this::checkDownload,500);
                         } else {
+                            if(downloadId>=0) forgetDownload();
                             installButton.setVisibility(View.GONE);
                             downloadButton.setVisibility(View.VISIBLE);
                         }
@@ -277,6 +273,26 @@ public final class UpdateActivity extends Activity {
             }
         },"LumaShade-CheckUpdates").start();
     }
+    static boolean matchesSavedDownload(android.content.SharedPreferences saved,int code,String hash) {
+        return code==saved.getInt("download_code",0)
+                && hash.equalsIgnoreCase(saved.getString("download_sha",""));
+    }
+    private void forgetDownload(){
+        long oldId=downloadId;
+        downloadId=-1;
+        autoInstallAfterDownload=false;
+        getSharedPreferences(PREFS,MODE_PRIVATE).edit().remove("download_id").apply();
+        installButton.setVisibility(View.GONE);
+        installButton.setEnabled(true);
+        DownloadManager dm=(DownloadManager)getSystemService(DOWNLOAD_SERVICE);
+        if(oldId>=0 && dm!=null) {
+            try {
+                dm.remove(oldId);
+            } catch(RuntimeException e) {
+                android.util.Log.w("LumaShadeUpdater","Could not remove old update download",e);
+            }
+        }
+    }
     private void download(){
         if(assetUrl==null||fileName==null||expectedSha==null)return;
         if(!assetUrl.startsWith(APK_PREFIX))return;
@@ -288,8 +304,8 @@ public final class UpdateActivity extends Activity {
             DownloadManager dm=(DownloadManager)getSystemService(DOWNLOAD_SERVICE);
             DownloadManager.Request req=new DownloadManager.Request(Uri.parse(assetUrl));
             req.setTitle("LumaShade v"+latestName);
-            req.setDescription("Verified in-app update");
-            req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            req.setDescription("LumaShade app update");
+            req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE);
             req.setDestinationInExternalFilesDir(this,Environment.DIRECTORY_DOWNLOADS,fileName);
             downloadId=dm.enqueue(req);
             getSharedPreferences(PREFS,MODE_PRIVATE).edit()
@@ -317,8 +333,9 @@ public final class UpdateActivity extends Activity {
             DownloadManager dm=(DownloadManager)getSystemService(DOWNLOAD_SERVICE);
             try(android.database.Cursor cursor=dm.query(
                     new DownloadManager.Query().setFilterById(downloadId))){
-                if(cursor==null||!cursor.moveToFirst())return;
-                int state=cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS));
+                int state=cursor!=null && cursor.moveToFirst()
+                        ? cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+                        : DownloadManager.STATUS_FAILED;
                 if(state==DownloadManager.STATUS_SUCCESSFUL){
                     report("Update ready to install");
                     downloadButton.setVisibility(View.GONE);
@@ -329,12 +346,8 @@ public final class UpdateActivity extends Activity {
                     }
                 }else if(state==DownloadManager.STATUS_FAILED){
                     report("Download failed. Try again.");
-                    downloadId=-1;
-                    installButton.setVisibility(View.GONE);
-                    if(latestCode>BuildConfig.VERSION_CODE)
-                        downloadButton.setVisibility(View.VISIBLE);
-                    getSharedPreferences(PREFS,MODE_PRIVATE).edit()
-                            .remove("download_id").apply();
+                    forgetDownload();
+                    if(assetUrl!=null)downloadButton.setVisibility(View.VISIBLE);
                 }else{
                     MAIN.postDelayed(this::checkDownload,1700);
                 }
@@ -379,8 +392,14 @@ public final class UpdateActivity extends Activity {
                     throw new SecurityException("Unexpected APK name");
                 File folder=getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
                 File apk=new File(folder,localName);
-                if(!apk.isFile()||!sha256(apk).equalsIgnoreCase(expected))
-                    throw new SecurityException("APK checksum mismatch. Install cancelled.");
+                if(!apk.isFile()||!sha256(apk).equalsIgnoreCase(expected)) {
+                    MAIN.post(()->{
+                        if(!active||id!=downloadId)return;
+                        forgetDownload();
+                        report("The update file could not be verified. Check for updates to download it again.");
+                    });
+                    return;
+                }
                 PackageManager pm=getPackageManager();
                 PackageInfo archive=pm.getPackageArchiveInfo(apk.getAbsolutePath(),
                         PackageManager.GET_SIGNING_CERTIFICATES);
@@ -399,7 +418,7 @@ public final class UpdateActivity extends Activity {
                         "Different app signing key. The first stable version requires "
                         +"a one-time clean installation; future releases can update in-app.");
                 MAIN.post(()->{
-                    if(!active)return;
+                    if(!active||id!=downloadId)return;
                     installButton.setEnabled(true);
                     if(!pm.canRequestPackageInstalls()){
                         report("Allow installation, then tap Install update.");
@@ -419,7 +438,7 @@ public final class UpdateActivity extends Activity {
                 });
             }catch(Exception e){
                 MAIN.post(()->{
-                    if(!active)return;
+                    if(!active||id!=downloadId)return;
                     installButton.setEnabled(true);
                     report("Couldn't install the update. Try again.");
                     android.util.Log.w("LumaShadeUpdater","APK verification or installation failed",e);
