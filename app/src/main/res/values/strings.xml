@@ -1,7 +1,7 @@
 <resources>
     <string name="app_name">LumaShade</string>
-    <string name="dim_tile_label">LumaShade Dim</string>
-    <string name="filter_tile_label">LumaShade Filter</string>
+    <string name="dim_tile_label">LumaDim</string>
+    <string name="filter_tile_label">Luma Filter</string>
     <string name="control_center">Control Center</string>
     <string name="add_dim_tile">Add Extra Dim tile</string>
     <string name="add_filter_tile">Add Blue light tile</string>
